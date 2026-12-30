@@ -9,6 +9,7 @@ import {
   Check,
   Clock,
   Cpu,
+  Download,
   History,
   LayoutGrid,
   Radio,
@@ -21,7 +22,7 @@ import {
   Zap,
 } from 'lucide-react';
 import { playDoorbellChime, unlockAudio } from '@/lib/audio';
-import { APP_CONFIG, QUICK_REPLIES } from '@/lib/constants';
+import { APP_CONFIG, QUICK_REPLIES, getApiUrl } from '@/lib/constants';
 import type {
   DoorbellLog,
   DoorbellStatus,
@@ -31,6 +32,20 @@ import type {
 } from '@/lib/types';
 
 type ActiveTab = 'dashboard' | 'riwayat' | 'perangkat';
+
+interface BeforeInstallPromptEvent extends Event {
+  prompt: () => Promise<void>;
+  userChoice: Promise<{ outcome: 'accepted' | 'dismissed'; platform: string }>;
+}
+
+function isUuid(value: string | null | undefined): boolean {
+  return Boolean(
+    value &&
+      /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(
+        value
+      )
+  );
+}
 
 function formatTimeShort(iso: string | null | undefined): string {
   if (!iso) return '--:--';
@@ -140,6 +155,7 @@ export default function DoorbellDashboard() {
   const [audioUnlocked, setAudioUnlocked] = useState(false);
   const [autoReadEnabled, setAutoReadEnabled] = useState(true);
   const [isRingingFlash, setIsRingingFlash] = useState(false);
+  const [installPrompt, setInstallPrompt] = useState<BeforeInstallPromptEvent | null>(null);
 
   const activeLogRef = useRef<DoorbellLog | null>(null);
   activeLogRef.current = activeLog;
@@ -157,7 +173,7 @@ export default function DoorbellDashboard() {
   // Ambil riwayat tamu dari backend Express -> Supabase
   const fetchLogs = useCallback(async () => {
     try {
-      const res = await fetch(`${APP_CONFIG.apiUrl}/api/logs?limit=40`, {
+      const res = await fetch(`${getApiUrl()}/api/logs?limit=40`, {
         cache: 'no-store',
       });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -195,7 +211,7 @@ export default function DoorbellDashboard() {
     const nowIso = new Date().toISOString();
     const statusPayload: StatusEventPayload = {
       event_id: item.event_id,
-      log_id: item.id,
+      log_id: isUuid(item.id) ? item.id : null,
       device_id: item.device_id || APP_CONFIG.deviceId,
       status: 'READ',
       source: 'webapp',
@@ -224,7 +240,7 @@ export default function DoorbellDashboard() {
     }
 
     try {
-      await fetch(`${APP_CONFIG.apiUrl}/api/status`, {
+      await fetch(`${getApiUrl()}/api/status`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(statusPayload),
@@ -294,6 +310,34 @@ export default function DoorbellDashboard() {
     }
   }, [markAsRead]);
 
+  // Tangkap event PWA install prompt agar user bisa install 1-klik
+  useEffect(() => {
+    const onBeforeInstallPrompt = (e: Event) => {
+      e.preventDefault();
+      setInstallPrompt(e as BeforeInstallPromptEvent);
+    };
+    const onAppInstalled = () => {
+      setInstallPrompt(null);
+      showToast('success', 'BellSync berhasil di-install ke perangkat Anda!');
+    };
+
+    window.addEventListener('beforeinstallprompt', onBeforeInstallPrompt);
+    window.addEventListener('appinstalled', onAppInstalled);
+    return () => {
+      window.removeEventListener('beforeinstallprompt', onBeforeInstallPrompt);
+      window.removeEventListener('appinstalled', onAppInstalled);
+    };
+  }, [showToast]);
+
+  const handleInstallApp = async () => {
+    if (!installPrompt) return;
+    await installPrompt.prompt();
+    const result = await installPrompt.userChoice;
+    if (result.outcome === 'accepted') {
+      setInstallPrompt(null);
+    }
+  };
+
   // Deteksi otomatis saat tab dibuka / difokuskan
   useEffect(() => {
     const handleFocusOrVisible = () => {
@@ -315,6 +359,15 @@ export default function DoorbellDashboard() {
   useEffect(() => {
     void fetchLogs();
   }, [fetchLogs]);
+
+  // Coba ulang otomatis setiap 8 detik jika backend sempat offline/restart
+  useEffect(() => {
+    if (backendReachable !== false) return;
+    const retryTimer = setInterval(() => {
+      void fetchLogs();
+    }, 8000);
+    return () => clearInterval(retryTimer);
+  }, [backendReachable, fetchLogs]);
 
   // Koneksi EMQX MQTT over WSS
   useEffect(() => {
@@ -475,11 +528,11 @@ export default function DoorbellDashboard() {
     const current = activeLogRef.current;
 
     try {
-      const res = await fetch(`${APP_CONFIG.apiUrl}/api/reply`, {
+      const res = await fetch(`${getApiUrl()}/api/reply`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          log_id: current?.id,
+          log_id: isUuid(current?.id) ? current?.id : null,
           event_id: current?.event_id,
           device_id: current?.device_id || APP_CONFIG.deviceId,
           reply_type: replyType,
@@ -503,7 +556,7 @@ export default function DoorbellDashboard() {
       if (mqttRef.current?.connected) {
         const fallbackPayload: ReplyEventPayload = {
           event_id: current?.event_id || null,
-          log_id: current?.id || null,
+          log_id: isUuid(current?.id) ? current?.id : null,
           device_id: current?.device_id || APP_CONFIG.deviceId,
           reply_type: replyType,
           message: trimmed.slice(0, 120),
@@ -527,7 +580,7 @@ export default function DoorbellDashboard() {
 
   const handleSimulateRing = async () => {
     try {
-      const res = await fetch(`${APP_CONFIG.apiUrl}/api/ring-test`, {
+      const res = await fetch(`${getApiUrl()}/api/ring-test`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ device_id: APP_CONFIG.deviceId }),
@@ -720,6 +773,17 @@ export default function DoorbellDashboard() {
                 className="w-full rounded-full border border-[#E2E2DC] bg-white py-2 pl-9 pr-4 text-xs text-[#141413] placeholder-[#8A8A82] focus:border-[#141413] focus:outline-none"
               />
             </div>
+
+            {installPrompt && (
+              <button
+                type="button"
+                onClick={() => void handleInstallApp()}
+                className="inline-flex h-9 items-center gap-1.5 rounded-full bg-[#141413] px-3.5 text-xs font-medium text-[#F7F7F5] transition hover:bg-[#2B2B28] active:scale-95"
+              >
+                <Download className="h-3.5 w-3.5 text-[#10B981]" />
+                <span>Install App</span>
+              </button>
+            )}
 
             <button
               type="button"
@@ -1027,12 +1091,12 @@ export default function DoorbellDashboard() {
             </div>
           </section>
         ) : (
-          /* TAB VIEW: DASHBOARD BENTO UTAMA (MIRIP REFERENSI KIVO) */
+          /* TAB VIEW: DASHBOARD BENTO UTAMA (Desktop: Kivo Bento, Mobile: Kontrol Utama di Atas) */
           <div className="grid gap-5 lg:grid-cols-12">
-            {/* KOLOM KIRI (8/12) */}
-            <div className="flex flex-col gap-5 lg:col-span-8">
+            {/* KOLOM KIRI (8/12 di desktop, tampil setelah Hero Card di HP) */}
+            <div className="order-2 flex flex-col gap-5 lg:order-1 lg:col-span-8">
               {/* 1. WIDE CARD: RITME & ALUR PANGGILAN BEL */}
-              <section className="rounded-[26px] border border-[#E4E4DD] bg-white p-5">
+              <section className="order-2 rounded-[26px] border border-[#E4E4DD] bg-white p-5 lg:order-1">
                 <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
                   <h2 className="text-base font-medium text-[#141413]">Alur panggilan terbaru</h2>
                   <div className="flex flex-wrap items-center gap-3 text-[11px] text-[#6F6F69]">
@@ -1107,9 +1171,9 @@ export default function DoorbellDashboard() {
               </section>
 
               {/* 2. MIDDLE 3-CARD BENTO ROW */}
-              <div className="grid gap-5 md:grid-cols-3">
+              <div className="order-1 grid gap-5 md:grid-cols-3 lg:order-2">
                 {/* Card A: Grafik 7 Hari Kedatangan Tamu */}
-                <section className="flex flex-col justify-between rounded-[26px] border border-[#E4E4DD] bg-white p-5">
+                <section className="order-2 flex flex-col justify-between rounded-[26px] border border-[#E4E4DD] bg-white p-5 md:order-1">
                   <div className="mb-4 flex items-center justify-between">
                     <h3 className="text-sm font-medium text-[#141413]">Pola kedatangan</h3>
                     <div className="flex items-center gap-2 text-[10px] text-[#6F6F69]">
@@ -1163,7 +1227,7 @@ export default function DoorbellDashboard() {
                 </section>
 
                 {/* Card B: Metrik Tingkat Balasan & Kecepatan Respon */}
-                <section className="flex flex-col justify-between rounded-[26px] border border-[#E4E4DD] bg-white p-5">
+                <section className="order-3 flex flex-col justify-between rounded-[26px] border border-[#E4E4DD] bg-white p-5 md:order-2">
                   <div className="flex items-start justify-between">
                     <h3 className="text-sm font-medium text-[#141413]">Tingkat respon</h3>
                     <button
@@ -1203,7 +1267,7 @@ export default function DoorbellDashboard() {
                 </section>
 
                 {/* Card C: 4 TOMBOL RESPON CEPAT */}
-                <section className="flex flex-col justify-between rounded-[26px] border border-[#E4E4DD] bg-white p-5">
+                <section className="order-1 flex flex-col justify-between rounded-[26px] border border-[#E4E4DD] bg-white p-5 md:order-3">
                   <div className="mb-3 flex items-center justify-between">
                     <h3 className="text-sm font-medium text-[#141413]">Respon cepat OLED</h3>
                     <span className="rounded-full bg-[#F2F2EE] px-2 py-0.5 text-[10px] font-medium text-[#52524D]">
@@ -1218,7 +1282,7 @@ export default function DoorbellDashboard() {
                         type="button"
                         disabled={sendingReply}
                         onClick={() => void handleSendReply(item.label, 'QUICK')}
-                        className="group flex w-full items-center justify-between rounded-full border border-[#E8E8E2] bg-[#F8F8F5] px-3 py-2 text-left transition hover:border-[#141413] hover:bg-[#141413] hover:text-white active:scale-[0.98] disabled:opacity-50"
+                        className="group flex w-full items-center justify-between rounded-full border border-[#E8E8E2] bg-[#F8F8F5] px-3.5 py-2.5 text-left transition hover:border-[#141413] hover:bg-[#141413] hover:text-white active:scale-[0.98] disabled:opacity-50 sm:px-3 sm:py-2"
                       >
                         <div className="flex min-w-0 items-center gap-2.5">
                           <span
@@ -1242,7 +1306,7 @@ export default function DoorbellDashboard() {
               </div>
 
               {/* 3. BOTTOM WIDE CARD: RIWAYAT TAMU TERBARU DARI SUPABASE */}
-              <section className="rounded-[26px] border border-[#E4E4DD] bg-white p-5">
+              <section className="order-3 rounded-[26px] border border-[#E4E4DD] bg-white p-5">
                 <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
                   <div className="flex flex-wrap items-center gap-1.5">
                     <button
@@ -1377,8 +1441,8 @@ export default function DoorbellDashboard() {
               </section>
             </div>
 
-            {/* KOLOM KANAN (4/12) — DARK HERO CARD + HARDWARE MONITOR */}
-            <div className="flex flex-col gap-5 lg:col-span-4">
+            {/* KOLOM KANAN (4/12 di desktop, paling atas di HP untuk aksi cepat) */}
+            <div className="order-1 flex flex-col gap-5 lg:order-2 lg:col-span-4">
               {/* 1. DARK CHARCOAL HERO CARD: LIVE STATE + CUSTOM MESSAGE KE OLED */}
               <section
                 className="relative flex flex-1 flex-col justify-between overflow-hidden rounded-[28px] bg-[#141413] p-6 text-[#F7F7F5]"
@@ -1478,7 +1542,7 @@ export default function DoorbellDashboard() {
                       value={customMessage}
                       onChange={(e) => setCustomMessage(e.target.value)}
                       placeholder="Ketik pesan custom ke OLED..."
-                      className="min-w-0 flex-1 bg-transparent text-xs text-white placeholder-[#A3A39B] focus:outline-none"
+                      className="min-w-0 flex-1 bg-transparent text-sm text-white placeholder-[#A3A39B] focus:outline-none sm:text-xs"
                     />
                     <button
                       type="submit"

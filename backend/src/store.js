@@ -72,7 +72,12 @@ export async function createRingLog({ eventId, deviceId, metadata = {} }) {
   return data;
 }
 
+const UUID_REGEX =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
 async function resolveTargetLogId({ logId, eventId, deviceId }) {
+  const validLogId = typeof logId === 'string' && UUID_REGEX.test(logId) ? logId : null;
+
   if (!supabase) {
     const match = memoryLogs.find(
       (item) =>
@@ -83,7 +88,7 @@ async function resolveTargetLogId({ logId, eventId, deviceId }) {
     return match ? match.id : null;
   }
 
-  if (logId) return logId;
+  if (validLogId) return validLogId;
 
   let query = supabase.from('doorbell_logs').select('id, status, read_at');
   if (eventId) {

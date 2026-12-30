@@ -11,12 +11,21 @@ export function createApp() {
 
   const allowedOrigins = config.corsOrigin
     .split(',')
-    .map((o) => o.trim())
+    .map((o) => o.trim().replace(/\/+$/, ''))
     .filter(Boolean);
 
   app.use(
     cors({
-      origin: allowedOrigins.includes('*') ? true : allowedOrigins,
+      origin: allowedOrigins.includes('*')
+        ? true
+        : (origin, callback) => {
+            if (!origin) return callback(null, true);
+            const normalized = origin.replace(/\/+$/, '');
+            if (allowedOrigins.includes(normalized)) {
+              return callback(null, true);
+            }
+            return callback(new Error(`Origin ${origin} tidak diizinkan oleh CORS_ORIGIN`));
+          },
     })
   );
   app.use(express.json());
@@ -46,7 +55,7 @@ const isMainModule =
 if (isMainModule) {
   startMqttBridge();
   const app = createApp();
-  app.listen(config.port, () => {
-    console.log(`[HTTP] Smart Doorbell Backend berjalan di http://localhost:${config.port}`);
+  app.listen(config.port, '0.0.0.0', () => {
+    console.log(`[HTTP] Smart Doorbell Backend berjalan di port ${config.port}`);
   });
 }

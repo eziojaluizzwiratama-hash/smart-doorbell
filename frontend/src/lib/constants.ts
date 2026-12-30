@@ -38,3 +38,19 @@ export const APP_CONFIG = {
     presence: process.env.NEXT_PUBLIC_TOPIC_PRESENCE || 'doorbell/presence',
   },
 };
+
+export function getApiUrl(): string {
+  const configured = APP_CONFIG.apiUrl;
+  if (typeof window !== 'undefined') {
+    const host = window.location.hostname;
+    if (
+      host &&
+      host !== 'localhost' &&
+      host !== '127.0.0.1' &&
+      /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(configured)
+    ) {
+      return configured.replace(/localhost|127\.0\.0\.1/i, host);
+    }
+  }
+  return configured;
+}
