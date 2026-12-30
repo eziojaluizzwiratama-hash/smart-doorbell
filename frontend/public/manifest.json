@@ -1,9 +1,9 @@
 {
-  "name": "Smart Doorbell IoT",
-  "short_name": "Bel Pintar",
+  "name": "BellSync — Smart Doorbell IoT",
+  "short_name": "BellSync",
   "description": "Kontrol dan notifikasi bel rumah pintar berbasis ESP32, EMQX MQTT, dan Supabase",
   "start_url": "/",
   "display": "standalone",
-  "background_color": "#0f172a",
-  "theme_color": "#0f172a"
+  "background_color": "#ecece8",
+  "theme_color": "#ecece8"
 }
